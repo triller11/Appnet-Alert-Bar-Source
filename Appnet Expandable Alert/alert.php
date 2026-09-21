@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Appnet Expandable Alert Bar
  * Description: Adds a reusable alert bar above the site header with an expandable information panel.
- * Version: 1.5.3
+ * Version: 1.7.1
  * Author: Appnet
  */
 
@@ -14,11 +14,15 @@ if (!defined('ABSPATH')) exit;
 function appnet_fraud_alert_defaults() {
 	return array(
 		'enabled' => '1',
+		'button_style' => 'default',
 		'bar_title' => 'Important Notice',
 		'bar_text' => 'Please review this important message.',
 		'button_text' => 'More Info',
 		'panel_title' => 'Important Notice',
 		'panel_content' => "Add your expanded alert message here.",
+		'cta_enabled' => '0',
+		'cta_text' => 'Learn More',
+		'cta_url' => '',
 
 		// Color settings. The hex value is always kept as a fallback, even when a site color is selected.
 		'bar_background_color' => '#111111',
@@ -64,6 +68,12 @@ function appnet_fraud_alert_defaults() {
  */
 function appnet_fraud_alert_get_settings() {
 	$saved = get_option('appnet_fraud_alert_settings', array());
+
+	// Migrate the v1.6 CTA-only style into the new global button style setting.
+	if (!isset($saved['button_style']) && isset($saved['cta_button_style'])) {
+		$saved['button_style'] = $saved['cta_button_style'];
+	}
+
 	return wp_parse_args($saved, appnet_fraud_alert_defaults());
 }
 
@@ -220,6 +230,117 @@ function appnet_fraud_alert_sanitize_site_color_key($value) {
 }
 
 /**
+ * Sanitize the global button style.
+ *
+ * "default" retains the plugin's original color-controlled buttons. Impreza
+ * outputs its configured styles as us-btn-style_1, us-btn-style_2, etc.
+ */
+function appnet_fraud_alert_sanitize_button_style($value) {
+	if ($value === 'default') {
+		return 'default';
+	}
+
+	$value = absint($value);
+	return ($value >= 1 && $value <= 99) ? (string) $value : 'default';
+}
+
+/**
+ * Try to read Impreza button style names from its saved theme options.
+ *
+ * The frontend CSS remains the source of truth for which numbered styles exist.
+ * These labels are optional and are used only when the installed Impreza version
+ * exposes a recognizable Button Styles collection.
+ */
+function appnet_fraud_alert_get_impreza_button_style_names() {
+	$collections = array();
+
+	if (function_exists('us_get_option')) {
+		foreach (array('buttons', 'button_styles') as $option_key) {
+			$value = us_get_option($option_key, null);
+			if (!empty($value)) {
+				$collections[] = $value;
+			}
+		}
+	}
+
+	$theme_options = get_option('usof_options', array());
+	if (is_array($theme_options)) {
+		foreach (array('buttons', 'button_styles') as $option_key) {
+			if (!empty($theme_options[$option_key])) {
+				$collections[] = $theme_options[$option_key];
+			}
+		}
+	}
+
+	$names = array();
+
+	foreach ($collections as $collection) {
+		if (is_string($collection)) {
+			$decoded = json_decode($collection, true);
+			if (is_array($decoded)) {
+				$collection = $decoded;
+			}
+		}
+
+		if (!is_array($collection)) {
+			continue;
+		}
+
+		$position = 0;
+		foreach ($collection as $key => $style) {
+			$position++;
+			$style = is_object($style) ? (array) $style : $style;
+			$number = $position;
+			$key_identifies_style = false;
+
+			if (is_numeric($key)) {
+				$key_number = (int) $key;
+				$number = $key_number > 0 ? $key_number : $position;
+				$key_identifies_style = true;
+			} elseif (preg_match('/(\d+)$/', (string) $key, $matches)) {
+				$number = (int) $matches[1];
+				$key_identifies_style = true;
+			}
+
+			$label = '';
+			if (is_array($style)) {
+				foreach (array('name', 'title', 'label') as $label_key) {
+					if (!empty($style[$label_key]) && is_scalar($style[$label_key])) {
+						$label = sanitize_text_field((string) $style[$label_key]);
+						break;
+					}
+				}
+			} elseif (is_string($style) && $key_identifies_style) {
+				$label = sanitize_text_field($style);
+			}
+
+			if ($number >= 1 && $number <= 99 && $label !== '') {
+				$names[(string) $number] = $label;
+			}
+		}
+	}
+
+	return $names;
+}
+
+/**
+ * Build the class list shared by the More Info, Close, and CTA buttons.
+ */
+function appnet_fraud_alert_button_classes($settings, $base_class) {
+	$style = appnet_fraud_alert_sanitize_button_style($settings['button_style'] ?? 'default');
+	$classes = array($base_class);
+
+	if ($style === 'default') {
+		$classes[] = 'appnet-fraud-alert-button-default';
+	} else {
+		$classes[] = 'w-btn';
+		$classes[] = 'us-btn-style_' . $style;
+	}
+
+	return implode(' ', array_map('sanitize_html_class', $classes));
+}
+
+/**
  * Resolve a color setting into a CSS-safe value.
  *
  * Custom color output:
@@ -256,11 +377,15 @@ function appnet_fraud_alert_sanitize_settings($input) {
 
 	$output = array(
 		'enabled' => isset($input['enabled']) ? '1' : '0',
+		'button_style' => appnet_fraud_alert_sanitize_button_style($input['button_style'] ?? $defaults['button_style']),
 		'bar_title' => sanitize_text_field($input['bar_title'] ?? $defaults['bar_title']),
 		'bar_text' => sanitize_text_field($input['bar_text'] ?? $defaults['bar_text']),
 		'button_text' => sanitize_text_field($input['button_text'] ?? $defaults['button_text']),
 		'panel_title' => sanitize_text_field($input['panel_title'] ?? $defaults['panel_title']),
 		'panel_content' => sanitize_textarea_field($input['panel_content'] ?? $defaults['panel_content']),
+		'cta_enabled' => isset($input['cta_enabled']) ? '1' : '0',
+		'cta_text' => sanitize_text_field($input['cta_text'] ?? $defaults['cta_text']),
+		'cta_url' => esc_url_raw(trim($input['cta_url'] ?? $defaults['cta_url'])),
 	);
 
 	$color_keys = array(
@@ -302,10 +427,10 @@ function appnet_fraud_alert_color_field($settings, $key, $label) {
 	$site_color = $source === 'site' ? ($settings[$site_color_key] ?? '') : '';
 	$site_color_options = appnet_fraud_alert_site_color_options();
 	?>
-	<tr>
+	<tr<?php echo in_array($key, array('button_background_color', 'button_text_color', 'close_button_background_color', 'close_button_text_color'), true) ? ' class="appnet-alert-button-color-row"' : ''; ?>>
 		<th scope="row"><?php echo esc_html($label); ?></th>
 		<td>
-			<div class="appnet-alert-color-field">
+			<div class="appnet-alert-color-field" data-color-key="<?php echo esc_attr($key); ?>">
 				<label>
 					<span class="screen-reader-text"><?php echo esc_html($label); ?> color selection</span>
 					<select name="appnet_fraud_alert_settings[<?php echo esc_attr($site_color_key); ?>]" class="appnet-alert-site-color">
@@ -348,11 +473,13 @@ function appnet_fraud_alert_render_settings_page() {
 	if (!current_user_can('manage_options')) return;
 
 	$settings = appnet_fraud_alert_get_settings();
+	$settings['button_style'] = appnet_fraud_alert_sanitize_button_style($settings['button_style']);
+	$button_style_names = appnet_fraud_alert_get_impreza_button_style_names();
 	?>
 	<div class="wrap">
 		<h1>Appnet Alert Bar</h1>
 
-		<form method="post" action="options.php">
+		<form method="post" action="options.php" class="appnet-alert-settings-form<?php echo $settings['button_style'] === 'default' ? ' uses-default-button-style' : ' uses-impreza-button-style'; ?>">
 			<?php settings_fields('appnet_fraud_alert_group'); ?>
 
 			<h2>Alert Content</h2>
@@ -364,6 +491,28 @@ function appnet_fraud_alert_render_settings_page() {
 							<input type="checkbox" name="appnet_fraud_alert_settings[enabled]" value="1" <?php checked($settings['enabled'], '1'); ?>>
 							Show alert bar
 						</label>
+					</td>
+				</tr>
+
+				<tr>
+					<th scope="row"><label for="appnet-alert-button-style">Button Style</label></th>
+					<td>
+						<select id="appnet-alert-button-style" name="appnet_fraud_alert_settings[button_style]" data-saved-style="<?php echo esc_attr($settings['button_style']); ?>">
+							<option value="default" <?php selected($settings['button_style'], 'default'); ?>>Default — use color settings below</option>
+							<?php if ($settings['button_style'] !== 'default') : ?>
+								<option value="<?php echo esc_attr($settings['button_style']); ?>" selected>
+									<?php
+									$selected_name = $button_style_names[$settings['button_style']] ?? '';
+									echo esc_html($selected_name !== '' ? $selected_name . ' (Style ' . $settings['button_style'] . ')' : 'Style ' . $settings['button_style']);
+									?>
+								</option>
+							<?php endif; ?>
+						</select>
+						<p class="description" id="appnet-alert-button-style-status">Detecting Impreza button styles from the site…</p>
+						<div class="appnet-alert-button-preview-wrap">
+							<strong>Preview</strong>
+							<iframe id="appnet-alert-button-preview" title="Button style preview" src="<?php echo esc_url(home_url('/')); ?>" scrolling="no"></iframe>
+						</div>
 					</td>
 				</tr>
 
@@ -404,9 +553,39 @@ function appnet_fraud_alert_render_settings_page() {
 				</tr>
 			</table>
 
+			<h2>Panel CTA Button</h2>
+			<table class="form-table appnet-alert-cta-settings<?php echo $settings['cta_enabled'] === '1' ? '' : ' is-disabled'; ?>" role="presentation">
+				<tr>
+					<th scope="row">Enable CTA Button</th>
+					<td>
+						<label>
+							<input type="checkbox" id="appnet-alert-cta-enabled" name="appnet_fraud_alert_settings[cta_enabled]" value="1" <?php checked($settings['cta_enabled'], '1'); ?>>
+							Show a call-to-action button below the panel content
+						</label>
+					</td>
+				</tr>
+
+				<tr class="appnet-alert-cta-option">
+					<th scope="row"><label for="appnet-alert-cta-text">Button Text</label></th>
+					<td>
+						<input type="text" id="appnet-alert-cta-text" class="regular-text" name="appnet_fraud_alert_settings[cta_text]" value="<?php echo esc_attr($settings['cta_text']); ?>">
+					</td>
+				</tr>
+
+				<tr class="appnet-alert-cta-option">
+					<th scope="row"><label for="appnet-alert-cta-url">Button Link</label></th>
+					<td>
+						<input type="text" id="appnet-alert-cta-url" class="large-text code" name="appnet_fraud_alert_settings[cta_url]" value="<?php echo esc_attr($settings['cta_url']); ?>" placeholder="https://example.com/ or /contact/">
+						<p class="description">Enter a full URL or a site-relative path such as /contact/.</p>
+					</td>
+				</tr>
+
+			</table>
+
 			<h2>Color Options</h2>
 			<p>
 				Each color can use a custom hex value or an Impreza / site color. Select “Use custom color” in a dropdown to show the color picker and hex field. The custom color is retained as the CSS fallback when a site color is selected.
+				Button colors are available only when the Button Style setting is set to Default; Impreza styles provide their own normal and hover colors.
 			</p>
 
 			<table class="form-table" role="presentation">
@@ -479,13 +658,324 @@ function appnet_fraud_alert_render_settings_page() {
 			color: #646970;
 			min-width: 150px;
 		}
+
+		.appnet-alert-cta-settings.is-disabled .appnet-alert-cta-option {
+			display: none;
+		}
+
+		.appnet-alert-button-preview-wrap {
+			margin-top: 14px;
+		}
+
+		.appnet-alert-button-preview-wrap strong {
+			display: block;
+			margin-bottom: 6px;
+		}
+
+		#appnet-alert-button-preview {
+			display: block;
+			width: min(100%, 420px);
+			height: 72px;
+			border: 1px solid #c3c4c7;
+			border-radius: 4px;
+			background: #fff;
+			overflow: hidden;
+			visibility: hidden;
+		}
+
+		.appnet-alert-settings-form.uses-impreza-button-style .appnet-alert-button-color-row {
+			display: none;
+		}
 	</style>
 
 	<script>
 		document.addEventListener('DOMContentLoaded', function () {
-			const frontendUrl = <?php echo wp_json_encode(home_url('/')); ?>;
+			const serverButtonStyleNames = <?php echo wp_json_encode($button_style_names); ?>;
 			let frontendComputedStyles = null;
 			let frontendStylesLoaded = false;
+			const settingsForm = document.querySelector('.appnet-alert-settings-form');
+			const buttonStyle = document.getElementById('appnet-alert-button-style');
+			const buttonStyleStatus = document.getElementById('appnet-alert-button-style-status');
+			const buttonPreview = document.getElementById('appnet-alert-button-preview');
+			const ctaSettings = document.querySelector('.appnet-alert-cta-settings');
+			const ctaEnabled = document.getElementById('appnet-alert-cta-enabled');
+			let buttonPreviewLoaded = false;
+			let buttonPreviewInitialized = false;
+
+			function updateCtaVisibility() {
+				if (!ctaSettings || !ctaEnabled) return;
+				ctaSettings.classList.toggle('is-disabled', !ctaEnabled.checked);
+			}
+
+			function collectButtonStyleNumbers(text, numbers) {
+				if (!text) return;
+
+				const pattern = /\.us-btn-style_(\d+)\b/g;
+				let match;
+
+				while ((match = pattern.exec(text)) !== null) {
+					const number = parseInt(match[1], 10);
+					if (number >= 1 && number <= 99) numbers.add(number);
+				}
+			}
+
+			function collectButtonStyleNames(text, names) {
+				if (!text) return;
+
+				const pattern = /\/\*[^*]*button[^*]*?(\d+)\s*[:\-–]\s*([^*]+?)\s*\*\//gi;
+				let match;
+
+				while ((match = pattern.exec(text)) !== null) {
+					const number = parseInt(match[1], 10);
+					const name = match[2].replace(/\s+/g, ' ').trim();
+					if (number >= 1 && number <= 99 && name) names[String(number)] = name;
+				}
+			}
+
+			function inspectCssRules(rules, numbers) {
+				if (!rules) return;
+
+				Array.from(rules).forEach(function (rule) {
+					collectButtonStyleNumbers(rule.selectorText || '', numbers);
+					if (rule.cssRules) inspectCssRules(rule.cssRules, numbers);
+				});
+			}
+
+			function getComputedButtonSignature(view, element) {
+				const properties = [
+					'backgroundColor', 'backgroundImage', 'color', 'borderColor', 'borderWidth',
+					'borderRadius', 'boxShadow', 'fontFamily', 'fontSize', 'fontWeight',
+					'letterSpacing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+					'textTransform'
+				];
+				const normal = view.getComputedStyle(element);
+				const before = view.getComputedStyle(element, '::before');
+
+				return properties.map(function (property) { return normal[property]; }).join('|') +
+					'::before:' + properties.map(function (property) { return before[property]; }).join('|');
+			}
+
+			function probeComputedButtonStyles(previewDocument, numbers) {
+				const probeWrap = previewDocument.createElement('div');
+				probeWrap.style.cssText = 'position:absolute!important;left:-99999px!important;top:0!important;visibility:hidden!important;';
+				previewDocument.body.appendChild(probeWrap);
+
+				const baseline = previewDocument.createElement('a');
+				baseline.className = 'w-btn us-btn-style_999';
+				baseline.textContent = 'Button';
+				probeWrap.appendChild(baseline);
+				const baselineSignature = getComputedButtonSignature(previewDocument.defaultView, baseline);
+
+				for (let number = 1; number <= 50; number++) {
+					const probe = previewDocument.createElement('a');
+					probe.className = 'w-btn us-btn-style_' + number;
+					probe.textContent = 'Button';
+					probeWrap.appendChild(probe);
+
+					if (getComputedButtonSignature(previewDocument.defaultView, probe) !== baselineSignature) {
+						numbers.add(number);
+					}
+
+					probe.remove();
+				}
+
+				probeWrap.remove();
+			}
+
+			async function detectButtonStyles(previewDocument) {
+				const numbers = new Set();
+				const names = Object.assign({}, serverButtonStyleNames || {});
+
+				previewDocument.querySelectorAll('style').forEach(function (style) {
+					const cssText = style.textContent || '';
+					collectButtonStyleNumbers(cssText, numbers);
+					collectButtonStyleNames(cssText, names);
+				});
+
+				Array.from(previewDocument.styleSheets || []).forEach(function (sheet) {
+					try {
+						inspectCssRules(sheet.cssRules, numbers);
+					} catch (error) {
+						// Cross-origin stylesheets are checked through computed styles below.
+					}
+				});
+
+				previewDocument.querySelectorAll('[class*="us-btn-style_"]').forEach(function (element) {
+					collectButtonStyleNumbers('.' + element.className, numbers);
+				});
+
+				probeComputedButtonStyles(previewDocument, numbers);
+				if (numbers.size === 0) {
+					Object.keys(names).forEach(function (number) {
+						const parsed = parseInt(number, 10);
+						if (parsed >= 1 && parsed <= 99) numbers.add(parsed);
+					});
+				}
+
+				return {
+					numbers: Array.from(numbers).sort(function (a, b) { return a - b; }),
+					names: names
+				};
+			}
+
+			function populateButtonStyles(detected) {
+				if (!buttonStyle) return;
+
+				const savedStyle = buttonStyle.getAttribute('data-saved-style') || 'default';
+				const detectedNumbers = detected.numbers;
+				const fragment = document.createDocumentFragment();
+				const defaultOption = document.createElement('option');
+
+				defaultOption.value = 'default';
+				defaultOption.textContent = 'Default — use color settings below';
+				fragment.appendChild(defaultOption);
+
+				detectedNumbers.forEach(function (number) {
+					const option = document.createElement('option');
+					const name = detected.names[String(number)] || '';
+					option.value = String(number);
+					option.textContent = name ? name + ' (Style ' + number + ')' : 'Style ' + number;
+					fragment.appendChild(option);
+				});
+
+				buttonStyle.innerHTML = '';
+				buttonStyle.appendChild(fragment);
+				buttonStyle.value = detectedNumbers.includes(parseInt(savedStyle, 10)) ? savedStyle : 'default';
+
+				if (buttonStyleStatus) {
+					buttonStyleStatus.textContent = detectedNumbers.length
+						? 'Detected ' + detectedNumbers.length + ' Impreza button style' + (detectedNumbers.length === 1 ? '' : 's') + ' from the site.'
+						: 'No Impreza button styles were detected. The plugin default remains available.';
+				}
+
+				updateButtonStyleMode();
+			}
+
+			function getColorFieldPreviewValue(key, fallback) {
+				const field = document.querySelector('.appnet-alert-color-field[data-color-key="' + key + '"]');
+				if (!field) return fallback;
+
+				const siteColor = field.querySelector('.appnet-alert-site-color');
+				const selectedOption = getSelectedOption(siteColor);
+				const cssVarName = selectedOption ? selectedOption.getAttribute('data-css-var') : '';
+				const hex = field.querySelector('.appnet-alert-color-hex');
+				const customColor = hex && /^#[a-fA-F0-9]{6}$/.test(hex.value) ? hex.value : fallback;
+
+				return siteColor && siteColor.value && cssVarName
+					? getResolvedThemeColor(cssVarName, customColor)
+					: customColor;
+			}
+
+			function updateButtonPreview() {
+				if (!buttonPreview || !buttonPreviewLoaded || !buttonStyle) return;
+
+				try {
+					const previewDocument = buttonPreview.contentDocument;
+					const previewBody = previewDocument.body;
+					const previewLink = previewDocument.createElement('a');
+					const previewLabel = previewDocument.createElement('span');
+					const styleValue = buttonStyle.value;
+
+					previewDocument.documentElement.style.setProperty('height', '100%', 'important');
+					previewDocument.documentElement.style.setProperty('min-height', '0', 'important');
+					previewDocument.documentElement.style.setProperty('margin', '0', 'important');
+					previewDocument.documentElement.style.setProperty('padding', '0', 'important');
+					previewDocument.documentElement.style.setProperty('overflow', 'hidden', 'important');
+					previewDocument.documentElement.style.setProperty('background', '#fff', 'important');
+					previewBody.className = '';
+					previewBody.innerHTML = '';
+					previewBody.style.setProperty('height', '100%', 'important');
+					previewBody.style.setProperty('min-height', '0', 'important');
+					previewBody.style.setProperty('margin', '0', 'important');
+					previewBody.style.setProperty('padding', '8px', 'important');
+					previewBody.style.setProperty('display', 'flex', 'important');
+					previewBody.style.setProperty('align-items', 'center', 'important');
+					previewBody.style.setProperty('justify-content', 'center', 'important');
+					previewBody.style.setProperty('box-sizing', 'border-box', 'important');
+					previewBody.style.setProperty('overflow', 'hidden', 'important');
+
+					if (styleValue === 'default') {
+						previewLink.style.background = getColorFieldPreviewValue('button_background_color', '#ffffff');
+						previewLink.style.color = getColorFieldPreviewValue('button_text_color', '#111111');
+						previewLink.style.border = '0';
+						previewLink.style.padding = '7px 14px';
+						previewLink.style.fontWeight = '600';
+						previewLink.style.lineHeight = '1.3';
+						previewLink.style.textDecoration = 'none';
+					} else {
+						previewLink.className = 'w-btn us-btn-style_' + styleValue;
+					}
+
+					previewLink.href = '#';
+					previewLink.addEventListener('click', function (event) { event.preventDefault(); });
+					previewLabel.className = 'w-btn-label';
+					previewLabel.textContent = 'Button Preview';
+					previewLink.appendChild(previewLabel);
+					previewBody.appendChild(previewLink);
+					previewDocument.documentElement.scrollTop = 0;
+					previewBody.scrollTop = 0;
+					buttonPreview.contentWindow.scrollTo(0, 0);
+					buttonPreview.style.visibility = 'visible';
+				} catch (error) {
+					// The setting still works if a security rule prevents the live preview.
+				}
+			}
+
+			function updateButtonStyleMode() {
+				if (!settingsForm || !buttonStyle) return;
+				const usesDefault = buttonStyle.value === 'default';
+				settingsForm.classList.toggle('uses-default-button-style', usesDefault);
+				settingsForm.classList.toggle('uses-impreza-button-style', !usesDefault);
+				updateButtonPreview();
+			}
+
+			if (ctaEnabled) {
+				ctaEnabled.addEventListener('change', updateCtaVisibility);
+				updateCtaVisibility();
+			}
+
+			if (buttonStyle) {
+				buttonStyle.addEventListener('change', updateButtonStyleMode);
+			}
+
+			async function initializeButtonPreview() {
+				if (!buttonPreview || buttonPreviewInitialized) return;
+
+				try {
+					if (!buttonPreview.contentWindow || buttonPreview.contentWindow.location.href === 'about:blank') return;
+				} catch (error) {
+					return;
+				}
+
+				buttonPreviewInitialized = true;
+
+				try {
+					frontendComputedStyles = buttonPreview.contentWindow.getComputedStyle(buttonPreview.contentDocument.documentElement);
+					const detected = await detectButtonStyles(buttonPreview.contentDocument);
+					populateButtonStyles(detected);
+				} catch (error) {
+					if (buttonStyleStatus) buttonStyleStatus.textContent = 'Button style detection was unavailable. The plugin default remains available.';
+				}
+
+				frontendStylesLoaded = true;
+				buttonPreviewLoaded = true;
+				updateAllColorFields();
+				updateButtonPreview();
+			}
+
+			if (buttonPreview) {
+				buttonPreview.addEventListener('load', function () {
+					initializeButtonPreview();
+				});
+
+				try {
+					if (buttonPreview.contentDocument && buttonPreview.contentDocument.readyState === 'complete') {
+						initializeButtonPreview();
+					}
+				} catch (error) {
+					// The load event will handle initialization if the document is not ready yet.
+				}
+			}
 
 			function getSelectedOption(select) {
 				return select && select.options ? select.options[select.selectedIndex] : null;
@@ -525,6 +1015,10 @@ function appnet_fraud_alert_render_settings_page() {
 				swatch.classList.toggle('is-loading', usingSiteColor && !frontendStylesLoaded);
 				valueLabel.textContent = usingSiteColor ? cssVarName + ' → ' + previewColor : '';
 				valueLabel.title = usingSiteColor ? 'Uses ' + cssVarName + ' with ' + fallback + ' as fallback' : '';
+
+				if (field.getAttribute('data-color-key') === 'button_background_color' || field.getAttribute('data-color-key') === 'button_text_color') {
+					updateButtonPreview();
+				}
 			}
 
 			function updateAllColorFields() {
@@ -555,33 +1049,6 @@ function appnet_fraud_alert_render_settings_page() {
 				updateColorField(field);
 			});
 
-			/*
-			 * Impreza usually defines these CSS variables on the front end, not necessarily inside wp-admin.
-			 * Load the homepage in a hidden same-origin iframe so the previews can read the actual live site colors.
-			 */
-			const iframe = document.createElement('iframe');
-			iframe.src = frontendUrl;
-			iframe.setAttribute('aria-hidden', 'true');
-			iframe.tabIndex = -1;
-			iframe.style.position = 'absolute';
-			iframe.style.left = '-99999px';
-			iframe.style.width = '1px';
-			iframe.style.height = '1px';
-			iframe.style.opacity = '0';
-			iframe.style.pointerEvents = 'none';
-
-			iframe.addEventListener('load', function () {
-				try {
-					frontendComputedStyles = iframe.contentWindow.getComputedStyle(iframe.contentDocument.documentElement);
-					frontendStylesLoaded = true;
-					updateAllColorFields();
-				} catch (error) {
-					frontendStylesLoaded = true;
-					updateAllColorFields();
-				}
-			});
-
-			document.body.appendChild(iframe);
 		});
 	</script>
 	<?php
@@ -599,21 +1066,31 @@ function appnet_fraud_alert_render_frontend() {
 	?>
 	<div class="appnet-fraud-alert-bar" role="region" aria-label="Site alert">
 		<strong><?php echo esc_html($settings['bar_title']); ?></strong>
-		<span><?php echo esc_html($settings['bar_text']); ?></span>
-		<button type="button" class="appnet-fraud-alert-toggle">
-			<?php echo esc_html($settings['button_text']); ?>
+		<span class="appnet-fraud-alert-bar-text"><?php echo esc_html($settings['bar_text']); ?></span>
+		<button type="button" class="<?php echo esc_attr(appnet_fraud_alert_button_classes($settings, 'appnet-fraud-alert-toggle')); ?>">
+			<span class="w-btn-label"><?php echo esc_html($settings['button_text']); ?></span>
 		</button>
 	</div>
 
 	<div class="appnet-fraud-alert-panel" hidden>
 		<div class="appnet-fraud-alert-panel-inner">
-			<button type="button" class="appnet-fraud-alert-close">Close</button>
+			<button type="button" class="<?php echo esc_attr(appnet_fraud_alert_button_classes($settings, 'appnet-fraud-alert-close')); ?>">
+				<span class="w-btn-label">Close</span>
+			</button>
 
 			<h2><?php echo esc_html($settings['panel_title']); ?></h2>
 
 			<div class="appnet-fraud-alert-content">
 				<?php echo wpautop(esc_html($settings['panel_content'])); ?>
 			</div>
+
+			<?php if ($settings['cta_enabled'] === '1' && $settings['cta_text'] !== '' && $settings['cta_url'] !== '') : ?>
+				<div class="appnet-fraud-alert-cta">
+					<a class="<?php echo esc_attr(appnet_fraud_alert_button_classes($settings, 'appnet-fraud-alert-cta-button')); ?>" href="<?php echo esc_url($settings['cta_url']); ?>">
+						<span class="w-btn-label"><?php echo esc_html($settings['cta_text']); ?></span>
+					</a>
+				</div>
+			<?php endif; ?>
 		</div>
 	</div>
 	<?php
@@ -669,8 +1146,13 @@ function appnet_fraud_alert_frontend_assets() {
 			color: inherit;
 		}
 
-		.appnet-fraud-alert-toggle,
-		.appnet-fraud-alert-close {
+		@media (min-width: 901px) {
+			.appnet-fraud-alert-bar strong {
+				font-size: 17px;
+			}
+		}
+
+		.appnet-fraud-alert-button-default {
 			background: var(--appnet-alert-button-bg);
 			color: var(--appnet-alert-button-text);
 			border: 0;
@@ -679,10 +1161,11 @@ function appnet_fraud_alert_frontend_assets() {
 			font-weight: 600;
 			border-radius: 0;
 			line-height: 1.3;
+			text-decoration: none;
+			display: inline-block;
 		}
 
-		.appnet-fraud-alert-toggle:hover,
-		.appnet-fraud-alert-close:hover {
+		.appnet-fraud-alert-button-default:hover {
 			opacity: 0.85;
 		}
 
@@ -721,14 +1204,22 @@ function appnet_fraud_alert_frontend_assets() {
 
 		.appnet-fraud-alert-close {
 			float: right;
-			background: var(--appnet-alert-close-bg);
-			color: var(--appnet-alert-close-text);
 			margin-left: 20px;
 			margin-bottom: 20px;
 		}
 
+		.appnet-fraud-alert-close.appnet-fraud-alert-button-default {
+			background: var(--appnet-alert-close-bg);
+			color: var(--appnet-alert-close-text);
+		}
+
 		.appnet-fraud-alert-content {
 			clear: both;
+		}
+
+		.appnet-fraud-alert-cta {
+			clear: both;
+			margin-top: 24px;
 		}
 
 		/**
@@ -745,7 +1236,7 @@ function appnet_fraud_alert_frontend_assets() {
 			}
 
 			.appnet-fraud-alert-bar strong,
-			.appnet-fraud-alert-bar span {
+			.appnet-fraud-alert-bar-text {
 				display: block;
 				margin-bottom: 8px;
 			}
